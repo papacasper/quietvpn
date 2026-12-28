@@ -1,0 +1,778 @@
+import { Button, LineEdit, ListView, Palette, ScrollView, Switch } from "std-widgets.slint";
+
+export struct Tile { image: image, x: length, y: length, side: length }
+export struct Pin { x: length, y: length, label: string, state: int, shown: bool }
+export struct Row { server: bool, title: string, detail: string, expanded: bool }
+
+// ---- tray -------------------------------------------------------------------
+
+export component Tray inherits SystemTrayIcon {
+    in property <image> state-icon;
+    in property <string> state-tip: "quietvpn";
+    icon: self.state-icon;
+    tooltip: self.state-tip;
+    in property <string> status-line: "Disconnected";
+    in property <bool> can-connect: true;
+    in property <bool> can-disconnect: false;
+    in property <bool> blocked: false;
+    callback kill-off();
+    callback open();
+    callback quick-connect();
+    callback disconnect();
+    callback settings();
+    callback quit();
+    title: "quietvpn";
+    clicked => { root.open(); }
+    Menu {
+        MenuItem { title: root.status-line; enabled: false; }
+        MenuSeparator { }
+        MenuItem { title: "Quick connect"; enabled: root.can-connect; activated => { root.quick-connect(); } }
+        MenuItem { title: "Disconnect"; enabled: root.can-disconnect; activated => { root.disconnect(); } }
+        MenuItem { title: "Turn off kill switch"; enabled: root.blocked; activated => { root.kill-off(); } }
+        MenuSeparator { }
+        MenuItem { title: "Open"; activated => { root.open(); } }
+        MenuItem { title: "Settings"; activated => { root.settings(); } }
+        MenuItem { title: "Quit"; activated => { root.quit(); } }
+    }
+}
+
+// ---- pieces -----------------------------------------------------------------
+
+global Theme {
+    // Set from the standard palette, which follows Windows.
+    out property <color> base: Palette.background;
+    out property <bool> dark: base.red < 128;
+    out property <color> sea: dark ? #15202b : #cfe3ee;
+    out property <color> card: dark ? #1f252c : #ffffff;
+    out property <color> line: dark ? #38414b : #d9dee3;
+    out property <color> text: dark ? #f1f4f6 : #16202a;
+    out property <color> faint: dark ? #9aa6b2 : #5c6873;
+    out property <color> accent: #148c84;
+    out property <color> danger: dark ? #ff8a8d : #b4232a;
+}
+
+component Label inherits Text {
+    color: Theme.text;
+    font-size: 13px;
+    overflow: elide;
+}
+
+component Mark inherits Rectangle {
+    in property <string> code;
+    width: 30px;
+    height: 20px;
+    border-radius: 4px;
+    background: Theme.accent;
+    Label { text: root.code; color: white; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+}
+
+// A square button with a plain character on it.
+component Tool inherits Rectangle {
+    in property <string> glyph;
+    in property <string> name;
+    // 1 draws the "fill the window" corners, 2 the "show the card" panel,
+    // 3 a gear.
+    in property <int> drawing;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 34px;
+    height: 34px;
+    border-radius: 6px;
+    background: Theme.card;
+    border-width: focus.has-focus ? 2px : 1px;
+    border-color: focus.has-focus ? Theme.accent : Theme.line;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    Label { text: root.glyph; font-size: 18px; color: root.enabled ? Theme.text : Theme.line; horizontal-alignment: center; vertical-alignment: center; }
+    if root.drawing == 1 : Rectangle {
+        width: 14px;
+        height: 14px;
+        border-width: 2px;
+        border-color: Theme.text;
+        Rectangle { x: 4px; y: -1px; width: 6px; height: 16px; background: Theme.card; }
+        Rectangle { x: -1px; y: 4px; width: 16px; height: 6px; background: Theme.card; }
+    }
+    if root.drawing == 2 : Rectangle {
+        width: 16px;
+        height: 14px;
+        border-width: 2px;
+        border-color: Theme.text;
+        Rectangle { x: 0px; y: 0px; width: 7px; height: parent.height; background: Theme.text; }
+    }
+    if root.drawing == 3 : Rectangle {
+        width: 18px;
+        height: 18px;
+        // Teeth, then the wheel over them.
+        for tooth in [
+            { x: 7px, y: 0px }, { x: 7px, y: 14px }, { x: 0px, y: 7px }, { x: 14px, y: 7px },
+            { x: 2px, y: 2px }, { x: 12px, y: 2px }, { x: 2px, y: 12px }, { x: 12px, y: 12px },
+        ] : Rectangle { x: tooth.x; y: tooth.y; width: 4px; height: 4px; background: Theme.text; }
+        Rectangle { x: 3px; y: 3px; width: 12px; height: 12px; border-radius: 6px; background: Theme.text; }
+        Rectangle { x: 6px; y: 6px; width: 6px; height: 6px; border-radius: 3px; background: Theme.card; }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " { root.clicked(); return accept; }
+            reject
+        }
+    }
+    TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+component PinMark inherits Rectangle {
+    in property <Pin> pin;
+    in property <image> connecting-icon;
+    in property <image> connected-icon;
+    in property <bool> animating;
+    callback clicked();
+    out property <bool> hovered: touch.has-hover;
+    width: 24px;
+    height: 24px;
+    // Still halo of the connected pin.
+    if root.pin.state == 2 : Rectangle {
+        width: 44px;
+        height: 44px;
+        border-radius: 22px;
+        background: #1e9e5440;
+    }
+    // The only animation, and only while connecting with the window on screen.
+    if root.pin.state == 1 && root.animating : Rectangle {
+        property <float> phase: mod(animation-tick(), 1.2s) / 1.2s;
+        width: 24px + 26px * phase;
+        height: self.width;
+        border-radius: self.width / 2;
+        border-width: 3px;
+        border-color: #e8a018;
+        opacity: 1 - phase;
+    }
+    if root.pin.state == 0 : Rectangle {
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        border-width: 2px;
+        border-color: white;
+        background: touch.has-hover ? #0d6b65 : Theme.accent;
+    }
+    if root.pin.state != 0 : Rectangle {
+        width: 24px;
+        height: 24px;
+        border-radius: 12px;
+        background: white;
+        Image { width: 22px; height: 22px; source: root.pin.state == 1 ? root.connecting-icon : root.connected-icon; }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ListRow inherits Rectangle {
+    in property <Row> entry;
+    in property <bool> selected;
+    in property <bool> can-connect;
+    callback connect();
+    callback toggle();
+    height: 34px;
+    border-radius: 4px;
+    background: selected ? Theme.line : touch.has-hover ? Theme.line.with-alpha(0.5) : transparent;
+    accessible-role: list-item;
+    accessible-label: entry.title + " " + entry.detail;
+    accessible-action-default => { root.connect(); }
+    touch := TouchArea {
+        clicked => { if !root.entry.server { root.toggle(); } }
+        double-clicked => { if root.entry.server { root.connect(); } }
+    }
+    HorizontalLayout {
+        padding-left: root.entry.server ? 24px : 6px;
+        padding-right: 6px;
+        spacing: 6px;
+        if !root.entry.server : Label { width: 12px; text: root.entry.expanded ? "−" : "+"; color: Theme.faint; vertical-alignment: center; }
+        Label { horizontal-stretch: 1; text: root.entry.title; vertical-alignment: center; }
+        Label { text: root.entry.detail; color: Theme.faint; font-size: 12px; vertical-alignment: center; }
+        go := Rectangle {
+            width: 58px;
+            visible: root.can-connect && (root.selected || touch.has-hover || press.has-hover);
+            Rectangle {
+                height: 22px;
+                border-radius: 4px;
+                background: Theme.accent;
+                Label { text: "Connect"; color: white; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                press := TouchArea { clicked => { root.connect(); } }
+            }
+        }
+    }
+}
+
+// One of several exclusive options, with a line saying what it does.
+component Choice inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> chosen;
+    callback pick();
+    border-radius: 6px;
+    border-width: focus.has-focus ? 2px : 1px;
+    border-color: focus.has-focus || root.chosen ? Theme.accent : Theme.line;
+    background: touch.has-hover ? Theme.line.with-alpha(0.4) : transparent;
+    accessible-role: button;
+    accessible-label: root.title + (root.chosen ? ", selected. " : ". ") + root.detail;
+    accessible-action-default => { root.pick(); }
+    HorizontalLayout {
+        padding: 8px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 1px;
+            Rectangle {
+                width: 14px;
+                height: 14px;
+                border-radius: 7px;
+                border-width: 2px;
+                border-color: root.chosen ? Theme.accent : Theme.faint;
+                if root.chosen : Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.accent; }
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            Label { text: root.title; font-weight: 600; }
+            Label { text: root.detail; color: Theme.faint; font-size: 12px; wrap: word-wrap; overflow: clip; }
+        }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " { root.pick(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea { clicked => { root.pick(); } }
+}
+
+// ---- window -----------------------------------------------------------------
+
+export component MainWindow inherits Window {
+    in property <image> app-icon;
+    icon: self.app-icon;
+    title: "quietvpn";
+    preferred-width: 1100px;
+    preferred-height: 720px;
+    min-width: 760px;
+    min-height: 560px;
+    background: Theme.sea;
+
+    // Map
+    in property <[Tile]> tiles;
+    in property <[Pin]> pins;
+    in property <length> origin-x;
+    in property <length> origin-y;
+    in property <float> zoom: 1;
+    in property <bool> can-zoom-in: true;
+    in property <bool> can-zoom-out: false;
+    in property <image> connecting-icon;
+    in property <image> connected-icon;
+    in property <bool> on-screen: true;
+    in-out property <int> hover: -1;
+    // Popover
+    in-out property <int> popover: -1;
+    in property <string> popover-code;
+    in property <string> popover-title;
+    in property <string> popover-action;
+    in property <bool> popover-enabled: true;
+    // Status
+    in property <bool> signed-out;
+    in property <bool> signing-in;
+    in property <string> state-title: "Disconnected";
+    in property <color> state-colour: Theme.faint;
+    in property <string> place;
+    in property <string> server-name;
+    in property <string> address;
+    in property <string> since;
+    in property <string> error;
+    in property <string> main-action: "Quick connect";
+    in property <bool> main-enabled: true;
+    // List
+    in property <[Row]> rows;
+    in property <string> list-note;
+    in property <bool> can-connect: true;
+    in-out property <bool> expanded;
+    in-out property <int> selected: -1;
+    in-out property <string> query-text;
+    // Settings
+    in-out property <bool> settings;
+    in property <bool> has-token;
+    in property <bool> can-sign-out: true;
+    // 0 Nord, 1 custom, 2 this PC's.
+    in property <int> dns-choice;
+    in-out property <string> custom-dns;
+    in property <string> dns-error;
+    in property <string> dns-later;
+    in property <string> dns-note;
+    in-out property <bool> autostart-on;
+    in-out property <bool> autoconnect-on;
+    in property <bool> startup-busy;
+    // What is wrong with the installed copy, if anything.
+    in property <string> startup-copy;
+    in property <string> startup-error;
+    in property <string> auto-note;
+    in property <bool> auto-waiting;
+    // Kill switch
+    in property <bool> blocked;
+    in property <string> blocked-text;
+    in-out property <bool> kill-switch-on;
+    in-out property <bool> kill-always-on;
+    in property <bool> kill-busy;
+    in property <bool> kill-asking;
+    in property <string> kill-warning;
+    in property <string> kill-note;
+    in property <string> kill-error;
+
+    out property <bool> dark: Theme.dark;
+    out property <length> covered: expanded ? 0px : 372px;
+
+    callback map-drag(length, length);
+    callback map-wheel(length, length, length);
+    callback map-step(int, length, length);
+    callback map-zoom(int);
+    callback map-pan(int, int);
+    callback resized();
+    callback theme-changed();
+    callback pin-clicked(int);
+    callback popover-clicked();
+    callback primary();
+    callback sign-in(string);
+    callback sign-out();
+    callback search(string);
+    callback row-connect(int);
+    callback row-toggle(int, bool);
+    callback dismiss();
+    callback open-settings();
+    callback dns-chosen(int);
+    callback custom-dns-entered(string);
+    callback autostart-toggled(bool);
+    callback autoconnect-toggled(bool);
+    callback stop-auto();
+    callback kill-switch-toggled(bool);
+    callback kill-always-toggled(bool);
+    callback kill-always-answered(bool);
+    callback kill-off();
+
+    // The Startup section is last, so it is at the end of the scrolling.
+    property <int> startup-shown;
+    public function show-startup-section() { root.startup-shown += 1; }
+
+    public function set-dark-scheme(on: bool) { Palette.color-scheme = on ? ColorScheme.dark : ColorScheme.light; }
+
+    changed width => { root.resized(); }
+    changed height => { root.resized(); }
+    changed dark => { root.theme-changed(); }
+    changed expanded => { root.resized(); }
+    changed settings => { if !self.settings { map-keys.focus(); } }
+
+    forward-focus: map-keys;
+    map-keys := FocusScope {
+        x: 0;
+        width: 100%;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                if root.popover >= 0 {
+                    root.popover = -1;
+                } else if root.settings {
+                    root.settings = false;
+                } else {
+                    root.dismiss();
+                }
+                return accept;
+            }
+            if event.text == "+" || event.text == "=" { root.map-zoom(1); return accept; }
+            if event.text == "-" { root.map-zoom(-1); return accept; }
+            if event.text == Key.LeftArrow { root.map-pan(1, 0); return accept; }
+            if event.text == Key.RightArrow { root.map-pan(-1, 0); return accept; }
+            if event.text == Key.UpArrow { root.map-pan(0, 1); return accept; }
+            if event.text == Key.DownArrow { root.map-pan(0, -1); return accept; }
+            reject
+        }
+    }
+
+    // Map layer.
+    for tile in root.tiles : Image {
+        x: root.origin-x + tile.x * root.zoom;
+        y: root.origin-y + tile.y * root.zoom;
+        width: tile.side * root.zoom;
+        height: tile.side * root.zoom;
+        source: tile.image;
+    }
+    drag := TouchArea {
+        property <length> last-x;
+        property <length> last-y;
+        property <bool> dragged;
+        mouse-cursor: self.pressed ? grabbing : default;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                self.last-x = self.mouse-x;
+                self.last-y = self.mouse-y;
+                self.dragged = false;
+                map-keys.focus();
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.map-drag(self.mouse-x - self.last-x, self.mouse-y - self.last-y);
+                self.last-x = self.mouse-x;
+                self.last-y = self.mouse-y;
+                self.dragged = true;
+            }
+        }
+        clicked => { if !self.dragged { root.popover = -1; } }
+        double-clicked => { root.map-step(1, self.mouse-x, self.mouse-y); }
+        scroll-event(event) => {
+            root.map-wheel(self.mouse-x, self.mouse-y, event.delta-y);
+            accept
+        }
+    }
+
+    for pin[index] in root.pins : PinMark {
+        x: root.origin-x + pin.x * root.zoom - self.width / 2;
+        y: root.origin-y + pin.y * root.zoom - self.height / 2;
+        visible: pin.shown;
+        pin: pin;
+        connecting-icon: root.connecting-icon;
+        connected-icon: root.connected-icon;
+        animating: root.on-screen;
+        clicked => { root.pin-clicked(index); }
+        changed hovered => { root.hover = self.hovered ? index : -1; }
+    }
+    // Popover above the chosen pin, with a pointer down to it.
+    if root.popover >= 0 && root.popover < root.pins.length : Rectangle {
+        property <Pin> pin: root.pins[root.popover];
+        x: root.origin-x + pin.x * root.zoom - self.width / 2;
+        y: root.origin-y + pin.y * root.zoom - self.height - 14px;
+        width: 250px;
+        height: 108px;
+        background: Theme.card;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Theme.line;
+        TouchArea { }
+        for step in 5 : Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: parent.height + step * 2px - 1px;
+            width: (10 - step * 2) * 2px;
+            height: 2px;
+            background: Theme.card;
+        }
+        VerticalLayout {
+            padding: 12px;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: stretch;
+                VerticalLayout { alignment: center; Mark { code: root.popover-code; } }
+                Label { horizontal-stretch: 1; text: root.popover-title; font-weight: 600; vertical-alignment: center; }
+                Tool { width: 24px; height: 24px; glyph: "×"; name: "Close"; clicked => { root.popover = -1; } }
+            }
+            Button { text: root.popover-action; primary: true; enabled: root.popover-enabled; clicked => { root.popover-clicked(); } }
+        }
+    }
+
+    // Card with status and list.
+    if !root.expanded : Rectangle {
+        x: 16px;
+        y: 16px;
+        width: 340px;
+        height: root.height - 32px;
+        background: Theme.card;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: Theme.line;
+        TouchArea { scroll-event(event) => { accept } }
+        if !root.settings : VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle { width: 12px; Rectangle { width: 12px; height: 12px; border-radius: 6px; background: root.state-colour; } }
+                Label { horizontal-stretch: 1; text: root.state-title; font-size: 20px; font-weight: 700; vertical-alignment: center; }
+                Tool {
+                    drawing: 3;
+                    name: "Settings";
+                    clicked => { root.open-settings(); }
+                }
+            }
+            if root.place != "" : Label { text: root.place; font-size: 15px; }
+            if root.server-name != "" : Label { text: root.server-name; color: Theme.faint; }
+            if root.address != "" : Label { text: "Public IP  " + root.address; color: Theme.faint; }
+            if root.since != "" : Label { text: "Connected for " + root.since; color: Theme.faint; }
+            if root.dns-note != "" : Label { text: root.dns-note; color: Theme.faint; wrap: word-wrap; overflow: clip; }
+            if root.error != "" : Label { text: root.error; color: Theme.danger; wrap: word-wrap; overflow: clip; }
+            if root.auto-note != "" : Label { text: root.auto-note; wrap: word-wrap; overflow: clip; }
+            if root.auto-waiting : Button {
+                text: "Stop trying";
+                clicked => { root.stop-auto(); }
+            }
+            if !root.signed-out : Button {
+                text: root.main-action;
+                primary: true;
+                enabled: root.main-enabled;
+                clicked => { root.primary(); }
+            }
+            if root.signed-out : VerticalLayout {
+                spacing: 8px;
+                Label { text: "Paste your access token to sign in."; wrap: word-wrap; }
+                token := LineEdit {
+                    input-type: password;
+                    placeholder-text: "Access token";
+                    enabled: !root.signing-in;
+                    accepted => { root.sign-in(self.text); self.text = ""; }
+                }
+                Button {
+                    text: root.signing-in ? "Checking…" : "Sign in";
+                    primary: true;
+                    enabled: !root.signing-in && token.text != "";
+                    clicked => { root.sign-in(token.text); token.text = ""; }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.line; }
+            search := LineEdit {
+                placeholder-text: "Search country or city";
+                text <=> root.query-text;
+                edited(text) => { root.selected = text == "" ? -1 : 0; root.search(text); list.content-y = 0; }
+                key-pressed(event) => {
+                    if event.text == Key.DownArrow { list-keys.focus(); root.selected = max(0, root.selected); return accept; }
+                    if event.text == Key.Return && root.selected >= 0 && root.can-connect { root.row-connect(root.selected); return accept; }
+                    reject
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                list-keys := FocusScope {
+                    function reveal() {
+                        if root.selected * 34px < -list.content-y { list.content-y = -root.selected * 34px; }
+                        if (root.selected + 1) * 34px > -list.content-y + list.visible-height {
+                            list.content-y = list.visible-height - (root.selected + 1) * 34px;
+                        }
+                    }
+                    key-pressed(event) => {
+                        if event.text == Key.DownArrow { root.selected = min(root.rows.length - 1, root.selected + 1); self.reveal(); return accept; }
+                        if event.text == Key.UpArrow { root.selected = max(0, root.selected - 1); self.reveal(); return accept; }
+                        if root.selected < 0 || root.selected >= root.rows.length { return reject; }
+                        if event.text == Key.RightArrow { root.row-toggle(root.selected, true); return accept; }
+                        if event.text == Key.LeftArrow { root.row-toggle(root.selected, false); return accept; }
+                        if event.text == Key.Return && root.can-connect { root.row-connect(root.selected); return accept; }
+                        if event.text == Key.Escape { search.focus(); return accept; }
+                        reject
+                    }
+                }
+                list := ListView {
+                    for row[index] in root.rows : ListRow {
+                        entry: row;
+                        selected: index == root.selected;
+                        can-connect: root.can-connect;
+                        connect => { root.row-connect(index); }
+                        toggle => { root.selected = index; list-keys.focus(); root.row-toggle(index, !row.expanded); }
+                    }
+                }
+                if root.rows.length == 0 : Label { text: root.list-note; color: Theme.faint; horizontal-alignment: center; vertical-alignment: center; }
+            }
+        }
+        if root.settings : settings-keys := FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if event.text == Key.Escape { root.settings = false; return accept; }
+                reject
+            }
+            scroll := ScrollView {
+                function to-end() { self.content-y = min(0px, self.visible-height - self.content-height); }
+                property <int> wanted: root.startup-shown;
+                changed wanted => { self.to-end(); }
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 8px;
+                    alignment: start;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button { text: "Back"; clicked => { root.settings = false; } }
+                        Label { horizontal-stretch: 1; text: "Settings"; font-size: 20px; font-weight: 700; vertical-alignment: center; }
+                    }
+                    Label { text: "Account"; font-size: 15px; font-weight: 700; }
+                    if root.has-token : HorizontalLayout {
+                        spacing: 8px;
+                        Label { horizontal-stretch: 1; text: "Signed in."; vertical-alignment: center; }
+                        Button { text: "Sign out"; enabled: root.can-sign-out; clicked => { root.sign-out(); } }
+                    }
+                    if !root.has-token : VerticalLayout {
+                        spacing: 8px;
+                        Label { text: "Paste your access token to sign in."; wrap: word-wrap; }
+                        secret := LineEdit {
+                            input-type: password;
+                            placeholder-text: "Access token";
+                            enabled: !root.signing-in;
+                            accepted => { root.sign-in(self.text); self.text = ""; }
+                        }
+                        Button {
+                            text: root.signing-in ? "Checking…" : "Sign in";
+                            enabled: !root.signing-in && secret.text != "";
+                            clicked => { root.sign-in(secret.text); secret.text = ""; }
+                        }
+                    }
+                    if root.error != "" : Label { text: root.error; color: Theme.danger; wrap: word-wrap; overflow: clip; }
+                    Rectangle { height: 1px; background: Theme.line; }
+                    Label { text: "DNS"; font-size: 15px; font-weight: 700; }
+                    Choice {
+                        title: "Nord DNS";
+                        detail: "Nord's resolvers, inside the tunnel.";
+                        chosen: root.dns-choice == 0;
+                        pick => { root.dns-chosen(0); }
+                    }
+                    Choice {
+                        title: "Custom";
+                        detail: "Up to three public IPv4 addresses, reached through the tunnel.";
+                        chosen: root.dns-choice == 1;
+                        pick => { root.dns-chosen(1); }
+                    }
+                    if root.dns-choice == 1 : HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            placeholder-text: "9.9.9.9, 1.1.1.1";
+                            text <=> root.custom-dns;
+                            accepted => { root.custom-dns-entered(self.text); }
+                        }
+                        Button { text: "Save"; clicked => { root.custom-dns-entered(root.custom-dns); } }
+                    }
+                    Choice {
+                        title: "This PC's DNS";
+                        detail: "Leaves this PC's own name resolution rules in charge. Without a catch-all rule, Nord DNS is used.";
+                        chosen: root.dns-choice == 2;
+                        pick => { root.dns-chosen(2); }
+                    }
+                    if root.dns-error != "" : Label { text: root.dns-error; color: Theme.danger; wrap: word-wrap; overflow: clip; }
+                    if root.dns-later != "" : Label { text: root.dns-later; wrap: word-wrap; overflow: clip; }
+                    if root.dns-note != "" : Label { text: root.dns-note; color: Theme.faint; wrap: word-wrap; overflow: clip; }
+                    Rectangle { height: 1px; background: Theme.line; }
+                    Label { text: "Kill switch"; font-size: 15px; font-weight: 700; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Label { horizontal-stretch: 1; text: "Block internet if the VPN drops"; wrap: word-wrap; vertical-alignment: center; }
+                        Switch {
+                            accessible-label: "Block internet if the VPN drops";
+                            enabled: !root.kill-busy;
+                            checked <=> root.kill-switch-on;
+                            toggled => { root.kill-switch-toggled(self.checked); }
+                        }
+                    }
+                    Label { text: "From a successful connect until you disconnect or quit, nothing leaves outside the VPN. The local network and Tailscale still work."; color: Theme.faint; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Label { horizontal-stretch: 1; text: "Block internet whenever the VPN is off"; wrap: word-wrap; vertical-alignment: center; }
+                        Switch {
+                            accessible-label: "Block internet whenever the VPN is off";
+                            enabled: !root.kill-busy && root.kill-switch-on;
+                            checked <=> root.kill-always-on;
+                            toggled => { root.kill-always-toggled(self.checked); }
+                        }
+                    }
+                    if root.kill-asking : Label { text: root.kill-warning; color: Theme.danger; wrap: word-wrap; }
+                    if root.kill-asking : HorizontalLayout {
+                        spacing: 8px;
+                        Button { text: "Turn on"; clicked => { root.kill-always-answered(true); } }
+                        Button { text: "Cancel"; clicked => { root.kill-always-answered(false); } }
+                    }
+                    if root.kill-note != "" : Label { text: root.kill-note; wrap: word-wrap; overflow: clip; }
+                    if root.kill-error != "" : Label { text: root.kill-error; color: Theme.danger; wrap: word-wrap; overflow: clip; }
+                    Rectangle { height: 1px; background: Theme.line; }
+                    Label { text: "Startup"; font-size: 15px; font-weight: 700; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Label { horizontal-stretch: 1; text: "Start quietvpn when I sign in to Windows"; wrap: word-wrap; vertical-alignment: center; }
+                        at-sign-in := Switch {
+                            accessible-label: "Start quietvpn when I sign in to Windows";
+                            enabled: !root.startup-busy;
+                            checked <=> root.autostart-on;
+                            toggled => { root.autostart-toggled(self.checked); }
+                            changed has-focus => { if self.has-focus { scroll.to-end(); } }
+                        }
+                    }
+                    if root.startup-copy != "" : Label { text: root.startup-copy; wrap: word-wrap; overflow: clip; }
+                    if root.startup-copy != "" : Button {
+                        text: "Update installed copy";
+                        enabled: !root.startup-busy;
+                        clicked => { root.autostart-toggled(true); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Label { horizontal-stretch: 1; text: "Connect automatically when quietvpn starts"; wrap: word-wrap; vertical-alignment: center; }
+                        Switch {
+                            accessible-label: "Connect automatically when quietvpn starts. This alone blocks nothing before the connection is up.";
+                            checked <=> root.autoconnect-on;
+                            toggled => { root.autoconnect-toggled(self.checked); }
+                            changed has-focus => { if self.has-focus { scroll.to-end(); } }
+                        }
+                    }
+                    Label {
+                        text: "On its own this blocks nothing before the connection is up; the kill switch above can.";
+                        color: Theme.faint;
+                        wrap: word-wrap;
+                    }
+                    if root.startup-error != "" : Label { text: root.startup-error; color: Theme.danger; wrap: word-wrap; overflow: clip; }
+                }
+            }
+        }
+    }
+
+    Tool {
+        x: root.width - self.width - 16px;
+        y: 16px;
+        drawing: root.expanded ? 2 : 1;
+        name: root.expanded ? "Show the status card" : "Expand the map";
+        clicked => { root.expanded = !root.expanded; }
+    }
+    Tool {
+        x: root.width - self.width - 16px;
+        y: root.height - 2 * self.height - 24px;
+        glyph: "+";
+        name: "Zoom in";
+        enabled: root.can-zoom-in;
+        clicked => { root.map-zoom(1); }
+    }
+    Tool {
+        x: root.width - self.width - 16px;
+        y: root.height - self.height - 16px;
+        glyph: "−";
+        name: "Zoom out";
+        enabled: root.can-zoom-out;
+        clicked => { root.map-zoom(-1); }
+    }
+
+    // On the map, so that it shows in every view.
+    if root.blocked : Rectangle {
+        x: root.covered + 16px;
+        y: root.height - self.height - 16px;
+        width: min(380px, root.width - root.covered - 80px);
+        height: banner.preferred-height;
+        background: Theme.card;
+        border-radius: 10px;
+        border-width: 2px;
+        border-color: Theme.danger;
+        TouchArea { }
+        banner := VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            Label { text: root.blocked-text; font-weight: 600; wrap: word-wrap; }
+            Button { text: "Turn off kill switch"; enabled: !root.kill-busy; clicked => { root.kill-off(); } }
+        }
+    }
+
+    // Name of the pin under the pointer, above everything on the map.
+    if root.hover >= 0 && root.hover < root.pins.length && root.hover != root.popover : Rectangle {
+        property <Pin> pin: root.pins[root.hover];
+        x: root.origin-x + pin.x * root.zoom - self.width / 2;
+        y: root.origin-y + pin.y * root.zoom - 42px;
+        width: name.preferred-width + 16px;
+        height: 24px;
+        border-radius: 5px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.line;
+        name := Label { text: pin.label; horizontal-alignment: center; vertical-alignment: center; }
+    }
+}

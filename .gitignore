@@ -1,0 +1,9 @@
+/target
+/vendor
+*.dll
+
+# Private notes and scripts tied to this PC: kept locally, never published
+/spec/
+/playbooks/
+/scripts/*-test.ps1
+/scripts/live-check.ps1
